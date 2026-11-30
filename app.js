@@ -770,7 +770,10 @@ document.addEventListener("change",e=>{
   renderFoot(S.cat?allTokens().filter(t=>inCat(t,S.cat)):allTokens(), S.cat?"Total "+catOf(S.cat).name:"Toute la collection");
   toast("Enregistré");
 });
-let qTimer; $("#q").addEventListener("input",e=>{ clearTimeout(qTimer); qTimer=setTimeout(()=>{S.q=e.target.value.trim(); if(S.near&&S.q) S.near=false; render();},150); });
+/* recherche : les résultats s'affichent toujours en haut de la page (pendant la frappe et à la validation) */
+function applySearch(v){ const was=S.q; S.q=v.trim(); if(S.near&&S.q) S.near=false; render(); if(S.q!==was) scrollTo({top:0,behavior:"auto"}); }
+let qTimer; $("#q").addEventListener("input",e=>{ clearTimeout(qTimer); qTimer=setTimeout(()=>applySearch(e.target.value),150); });
+$("#q").addEventListener("keydown",e=>{ if(e.key==="Enter"){ e.preventDefault(); clearTimeout(qTimer); applySearch(e.target.value); e.target.blur(); scrollTo({top:0,behavior:"smooth"}); } });
 const byId=id=>allTokens().find(t=>t.id===id);
 document.addEventListener("click",e=>{ if(e.target.id==="logoutBtn"){ supa.auth.signOut().then(()=>location.reload()); } });
 // photo Numista distante introuvable -> lien vers Numista
