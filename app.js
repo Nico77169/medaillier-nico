@@ -154,6 +154,11 @@ function queue(id){ EDIT[id]=Date.now(); const q=Q(); q[id]=1; ls.set("nico_queu
 /* copie du téléphone : dans le stockage rapide ET, en secours, dans la base du téléphone (plus grande).
    Si le stockage rapide est plein, l'appli ne repart plus d'une vieille copie sans photos. */
 let LSFULL=false, BKT=null;
+/* réparation unique : lignes ajoutées avec une année comme « 0000 » enregistrées sous une clé qui ne correspondait pas à la ligne */
+function fixYearKeys(){ for(const [id,u] of Object.entries(S.items)){ for(const m of ["vq","hv","pv"]){ const o=u&&u[m]; if(!o) continue;
+  const bad=Object.keys(o).filter(k=>/^0\d{3}\|/.test(k)); if(!bad.length) continue;
+  const n={...o}; bad.forEach(k=>{ const nk=(+k.split("|")[0])+k.slice(k.indexOf("|")); n[nk]=Math.max(+n[nk]||0,+o[k]||0)||o[k]; delete n[k]; });
+  patch(id,{[m]:n}); phLog("ligne sans année réparée : "+id); } } }
 function persistLocal(){ const t=Date.now();
   try{ localStorage.setItem("nico_items",JSON.stringify(S.items)); localStorage.setItem("nico_custom",JSON.stringify(S.custom)); localStorage.setItem("nico_items_t",String(t)); LSFULL=false; }
   catch(e){ if(!LSFULL){ LSFULL=true; phLog("copie rapide du téléphone pleine : secours dans la base du téléphone"); } }
@@ -296,7 +301,7 @@ async function pullOnce(){
     Object.keys(items).concat(Object.keys(custom)).forEach(id=>{ const c=Q(); c[id]=1; ls.set("nico_queue",c); });
     queue("_prefs");
   } else { S.items=items; S.custom=custom; persistLocal(); }
-  S.prefs={...(ls.get("nico_prefs")||{}),...(prefs||{}),...S.prefs,seeded:true}; upgrade();
+  S.prefs={...(ls.get("nico_prefs")||{}),...(prefs||{}),...S.prefs,seeded:true}; upgrade(); fixYearKeys();
   render();
   if(BOOT&&Object.keys(Q()).length){ bootMsg("Envoi de tes dernières coches…"); await flush(); } else flush();
   bootDone();
@@ -898,7 +903,7 @@ function showAddYear(id,d){
     <div class="fields">
       <label class="field">Année<input id="yr-year" inputmode="numeric" maxlength="4" required value="${esc(y0)}"></label>
       <label class="field full">Revers (comme sur la pièce)<input id="yr-rev" placeholder="${esc(sugg(y0)||"Ex. 13 MDP-2")}" value="${esc(d.rev!=null?d.rev:sugg(y0))}"></label>
-      <label class="check full"><input type="checkbox" id="yr-own" ${d.own===false?"":"checked"}> Je l'ai (cochée tout de suite)</label>
+      <label class="check full"><input type="checkbox" id="yr-own" ${d.own===true?"checked":""}> Je l'ai (cochée tout de suite)</label>
     </div>
     <div class="row"><button class="btn" type="submit">Ajouter la ligne</button><button class="btn ghost" type="button" id="yrCancel">Annuler</button></div></form>`;
   sh.hidden=false; $("#sheetBg").hidden=false; sh.scrollTop=0;
@@ -911,8 +916,9 @@ function showAddYear(id,d){
   $("#yrForm").onsubmit=ev=>{ ev.preventDefault();
     const y=$("#yr-year").value.trim(), r=$("#yr-rev").value.trim();
     if(!/^\d{4}$/.test(y)){ toast("Mets l'année sur 4 chiffres"); return; }
-    const k=y+"|"+r; if(units(t).some(x=>String(x.y)===y&&x.r===r)){ toast("Cette ligne existe déjà"); return; }
-    const u=st(id); const upd={xv:(u.xv||[]).concat([[+y,r]])};
+    const yy=+y, k=yy+"|"+r; // même clé que la ligne affichée (« 0000 » = pièce sans année → 0)
+    if(units(t).some(x=>(+x.y||0)===yy&&x.r===r)){ toast("Cette ligne existe déjà"); return; }
+    const u=st(id); const upd={xv:(u.xv||[]).concat([[yy,r]])};
     if($("#yr-own").checked) upd.vq={...(u.vq||{}),[k]:1};
     OPEN.add(id); patch(id,upd); DRAFT.clear(); closeSheet(); rerender(); toast("Ligne ajoutée"); };
 }
