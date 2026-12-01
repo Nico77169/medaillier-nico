@@ -37,6 +37,8 @@ function unitsRaw(t){ const u=st(t.id), vx=u.vx||{};
   if(t.v) return t.v.concat((u.xv||[]).filter(([y,r])=>!t.v.some(v=>v[0]==y&&v[1]===r)).map(x=>[x[0],x[1],null,1])).map(([y,r,c,a])=>{const k=y+"|"+r; return fixLine(u,{k,y,r,c:c||null,q:(u.vq||{})[k]||0,p:!!(u.pv||{})[k],added:!!a});}).filter(x=>x.added||vx[x.k]!=="-");
   return [fixLine(u,{k:"_",y:yearOf(t),r:t.rev||"",q:u.q||0,c:null,p:!!(u.pv||{})._})]
     .concat((u.xv||[]).map(([y,r])=>{const k=y+"|"+r; return {k,y,r,c:null,q:(u.vq||{})[k]||0,p:!!(u.pv||{})[k],added:true};})); }
+/* année affichée d'une ligne : « 0000 » tapé = pièce sans date */
+function yLab(x){ return x.y?String(x.y):"sans date"; }
 function eff(t){ const u=st(t.id); const us=units(t); return {
   us, qty:us.reduce((a,x)=>a+x.q,0), paid:num(u.paid), val: u.val!=null&&u.val!==""?num(u.val):(t.value??null),
   rar: u.rar||t.rar||"", shop: u.shop!=null&&u.shop!==""?u.shop:(t.shop==null?"":(t.shop?"oui":"non")), f:u.f, b:u.b }; }
@@ -426,6 +428,9 @@ function renderMain(){
   $("#clearF").hidden=!S.filter;
   const v=$("#view");
   if(S.near){ $("#title").textContent="Autour de moi"; $("#crumb").textContent="Pièces vendues près d'ici"; mb.hidden=true; v.innerHTML=nearHTML(); renderFoot(allTokens().filter(t=>geoOf(t.id)&&(S.nearY!=="rec"||recentUnits(t).length)),"Pièces sur la carte"); return; }
+  if(S.filter==="dup"&&!HU()){ mb.hidden=true; let pool=allTokens().filter(t=>!S.cat||inCat(t,S.cat)), ys=[];
+    if(S.q){ const sq=splitQuery(S.q); ys=sq.ys; pool=pool.filter(t=>passSearch(t,ys)&&(!sq.text||score(t,sq.text)>=1)); }
+    v.innerHTML=dupHTML(pool,ys); renderFoot(pool,S.cat?"Total "+catOf(S.cat).name:"Toute la collection"); return; }
   if(!S.cat && !S.q){ v.innerHTML=homeHTML(); renderFoot(allTokens(),"Toute la collection"); return; }
   const pool=allTokens().filter(t=>(!S.cat||inCat(t,S.cat))&&(!S.yr||!isYrCat()||yrsOf(t).includes(S.yr)));
   const srt=mmode==="letter"?((a,b)=>a.name.localeCompare(b.name,"fr")):((a,b)=>String(b.years).localeCompare(String(a.years))||a.name.localeCompare(b.name)); // plus récentes d'abord
@@ -451,6 +456,28 @@ function renderMain(){
   watchMore();
   renderFoot(S.cat?pool:list, S.cat?"Total "+catOf(S.cat).name:"Total des résultats");
 }
+/* ---------- Doublons : toutes les pièces en double d'un coup, rangées par département, sans rien ouvrir ---------- */
+function dupData(pool,ys){ const g=new Map(); let n=0;
+  pool.forEach(t=>{ const ls=units(t).filter(x=>x.q>1&&(!ys.length||ys.includes(String(x.y)))); if(!ls.length) return;
+    const c=catT(t); if(!g.has(c)) g.set(c,[]); g.get(c).push({t,ls}); ls.forEach(x=>n+=x.q-1); });
+  const order=CATS.map(c=>c.id); const cats=[...g.keys()].sort((a,b)=>(order.indexOf(a)+1||999)-(order.indexOf(b)+1||999));
+  cats.forEach(c=>g.get(c).sort((a,b)=>a.t.name.localeCompare(b.t.name,"fr")));
+  return {g,cats,n}; }
+function catLab(id){ const c=catOf(id)||{}; return (c.dep&&c.num?c.num+" · ":"")+(c.name||"Autres"); }
+function thumbSrc(t){ const e=eff(t), np=PHOTOS[t.id]||{}; if(e.f) return [ownSrc(e.f),e.f]; if(np.f&&!(st(t.id).hide||{}).f) return [String(np.f.src).replace("-original.jpg","-180.jpg"),""]; return null; }
+function dupHTML(pool,ys){ const {g,cats,n}=dupData(pool,ys); DUPTXT="";
+  if(!cats.length) return `<div class="empty">Aucun doublon ${S.cat?"ici":"dans la collection"}${S.q?" pour cette recherche":""}.<br><small>Un doublon = une ligne (année + revers) que tu as au moins 2 fois.</small></div>`;
+  const pieces=cats.reduce((a,c)=>a+g.get(c).length,0);
+  let h=`<div class="duphead"><div><b>${n}</b> pièce${n>1?"s":""} en double à échanger<small>${pieces} jeton${pieces>1?"s":""} · ${cats.length} ${cats.length>1?"rubriques":"rubrique"} · « +1 » = 1 en trop</small></div><button class="btn ghost sm" id="dupCopy">Copier la liste</button></div>`;
+  const txt=[];
+  cats.forEach(c=>{ const it=g.get(c); txt.push(catLab(c));
+    h+=`<p class="sect-title">${esc(catLab(c))} <small class="nsub">${it.length}</small></p><div class="duplist">`;
+    it.forEach(({t,ls})=>{ const im=thumbSrc(t);
+      h+=`<button class="dupit" data-jt="${t.id}"><span class="dpic">${im?`<img src="${esc(im[0])}"${im[1]?` data-ph="${esc(im[1])}"`:""} alt="" loading="lazy">`:""}</span><span class="dtx"><b>${esc(t.name)}</b>${ls.map(x=>`<span class="dln"><span class="dy">${esc(yLab(x))}</span>${x.r?` ${esc(x.r)}`:""} <em>+${x.q-1}</em></span>`).join("")}</span></button>`;
+      ls.forEach(x=>txt.push(`- ${t.name} — ${yLab(x)}${x.r?" "+x.r:""} (${x.q-1} en double)`)); });
+    h+=`</div>`; txt.push(""); });
+  DUPTXT=txt.join("\n").trim(); return h; }
+let DUPTXT="";
 function catMeta(all){ const l=S.filter?all.filter(passFilter):all, s=stats(all), pct=s.total?Math.round(s.own/s.total*100):0;
   return {l,s,pct,f:S.filter?`<span class="meta">${l.length} jeton${l.length>1?"s":""} ${({own:"possédé",missing:"avec un manque",dup:"avec doublon",hugo:({has:"que Hugo a",miss:"qui manquent à Hugo"})[S.hsub]||"vus par Hugo",pend:"en attente"})[S.filter]}${l.length>1&&S.filter==="own"?"s":""}</span>`:""}; }
 function groupByCat(){ const g={favoris:[]}; allTokens().forEach(t=>{ const k=catT(t); (g[k]=g[k]||[]).push(t); if(isFav(t.id)) g.favoris.push(t); }); return g; }
@@ -533,7 +560,7 @@ function variantsHTML(t,e){
   const own=e.us.filter(x=>x.q>0).length, n=e.us.length;
   const rows=e.us.map(x=>{ const key=t.id+"~"+x.k;
     const pend=x.q<=0&&x.p;
-    return `<div class="vrow${x.q>0?" on":""}${pend?" pend":""}"><button class="vtog" data-vt="${esc(key)}"${x.added?' data-xa="1"':""} aria-pressed="${x.q>0}"><span class="dot">${x.q>0?"✓":pend?"⏳":""}</span>${pend?'<span class="vpend">En attente</span>':""}${x.y||x.r?`${x.y?`<span class="vy">${x.y}</span>`:""}${x.r?`<span class="vr">${esc(x.r)}</span>`:""}`:`<span class="vr">Sans année</span>`}</button>
+    return `<div class="vrow${x.q>0?" on":""}${pend?" pend":""}"><button class="vtog" data-vt="${esc(key)}"${x.added?' data-xa="1"':""} aria-pressed="${x.q>0}"><span class="dot">${x.q>0?"✓":pend?"⏳":""}</span>${pend?'<span class="vpend">En attente</span>':""}${x.y?`<span class="vy">${x.y}</span>`:`<span class="vy nod">sans date</span>`}${x.r?`<span class="vr">${esc(x.r)}</span>`:""}</button>
       <div class="stepper sm"><button data-vd="${esc(key)}" aria-label="Retirer une">−</button><span>${x.q}</span><button data-vi="${esc(key)}" aria-label="Ajouter une">+</button></div>${hugoBtn(t,x.k)}</div>`; }).join("");
   const addY=`<button class="addyr" data-ay="${t.id}">+ Ajouter une année ou un revers</button>`;
   if(n===1) return `<div class="vars single"><div class="vlist">${rows}${addY}</div></div>`; // une seule ligne : pas de menu à ouvrir
@@ -716,6 +743,8 @@ document.addEventListener("click",e=>{
   if(b.dataset.jy){ const y=b.dataset.jy; jumpTo(t=>(S.yr&&isYrCat()?S.yr:(yearOf(t)||"Sans année"))===y); return; }
   if(b.dataset.ml){ const g=document.getElementById(b.dataset.ml); if(g) scrollTo({top:g.getBoundingClientRect().top+scrollY-($(".top").offsetHeight+10),behavior:"smooth"}); return; }
   if(b.dataset.jl){ jumpTo(t=>letterOf(t)===b.dataset.jl); return; }
+  if(b.id==="dupCopy"){ const txt="Mes doublons (Médaillier de Nico)\n\n"+DUPTXT;
+    (navigator.clipboard?navigator.clipboard.writeText(txt):Promise.reject()).then(()=>toast("Liste copiée : colle-la dans un message"),()=>toast("Copie impossible sur ce téléphone")); return; }
   if(b.dataset.jt){ openPiece(b.dataset.jt); return; }
   if(b.id==="pieceClose"){ closePiece(); return; }
   if(b.id==="pieceList"){ const id=PIECE; closePiece(); jumpTo(t=>t.id===id); return; }
@@ -896,12 +925,12 @@ function showAddYear(id,d){
   const t=byId(id); if(!t) return; d=d||{};
   const last=units(t).filter(x=>x.r).slice(-1)[0];
   const maxY=Math.max(0,...units(t).map(x=>+x.y||0)); const y0=d.year||String(maxY?Math.min(maxY+1,new Date().getFullYear()):new Date().getFullYear()); // année suivante proposée
-  const sugg=r=>{ if(!last||!last.r) return ""; const m=/^\d\d\s+(.*)$/.exec(last.r); return m?(String(r).slice(2)+" "+m[1]):last.r; };
+  const sugg=r=>{ if(!last||!last.r) return ""; const m=/^\d\d\s+(.*)$/.exec(last.r); if(String(r)==="0000") return m?m[1]:last.r; /* sans date : pas de « 00 » devant le revers */ return m?(String(r).slice(2)+" "+m[1]):last.r; };
   const sh=$("#sheet");
   sh.innerHTML=`<form class="in" id="yrForm"><h2>Ajouter une année ou un revers</h2>
-    <p class="note"><b>${esc(t.name)}</b><br>Lignes existantes : ${units(t).map(x=>esc([x.y,x.r].filter(Boolean).join(" "))).join(" · ")}</p>
+    <p class="note"><b>${esc(t.name)}</b><br>Lignes existantes : ${units(t).map(x=>esc(yLab(x)+(x.r?" "+x.r:""))).join(" · ")}</p>
     <div class="fields">
-      <label class="field">Année<input id="yr-year" inputmode="numeric" maxlength="4" required value="${esc(y0)}"></label>
+      <label class="field">Année <small>(0000 = sans date)</small><input id="yr-year" inputmode="numeric" maxlength="4" required value="${esc(y0)}"></label>
       <label class="field full">Revers (comme sur la pièce)<input id="yr-rev" placeholder="${esc(sugg(y0)||"Ex. 13 MDP-2")}" value="${esc(d.rev!=null?d.rev:sugg(y0))}"></label>
       <label class="check full"><input type="checkbox" id="yr-own" ${d.own===true?"checked":""}> Je l'ai (cochée tout de suite)</label>
     </div>
