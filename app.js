@@ -435,6 +435,7 @@ function renderMain(){
   if(S.near){ $("#title").textContent="Autour de moi"; $("#crumb").textContent="Pièces vendues près d'ici"; mb.hidden=true; v.innerHTML=nearHTML(); renderFoot(allTokens().filter(t=>geoOf(t.id)&&(S.nearY!=="rec"||recentUnits(t).length)),"Pièces sur la carte"); return; }
   if(S.filter==="dup"&&!HU()){ mb.hidden=true; let pool=allTokens().filter(t=>!S.cat||inCat(t,S.cat)), ys=[];
     if(S.q){ const sq=splitQuery(S.q); ys=sq.ys; pool=pool.filter(t=>passSearch(t,ys)&&(!sq.text||score(t,sq.text)>=1)); }
+    if(S.yr&&isYrCat()) ys=[...new Set([S.yr,...ys])]; // puce d'année : seulement les doublons de cette année
     v.innerHTML=dupHTML(pool,ys); renderFoot(pool,S.cat?"Total "+catOf(S.cat).name:"Toute la collection"); return; }
   if(!S.cat && !S.q){ v.innerHTML=homeHTML(); renderFoot(allTokens(),"Toute la collection"); return; }
   const pool=allTokens().filter(t=>(!S.cat||inCat(t,S.cat))&&(!S.yr||!isYrCat()||yrsOf(t).includes(S.yr)));
