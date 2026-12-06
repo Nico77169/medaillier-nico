@@ -250,6 +250,7 @@ async function flush(){
         if(emptyItem(item)&&!hasCustom){ const {error}=await supa.from("collection").delete().eq("token_id",id); if(error) throw error; }
         else { const {error}=await supa.from("collection").upsert({user_id:UID,token_id:id,data,updated_at:new Date().toISOString()}); if(error) throw error; }
         if((DV[id]||0)!==v0) continue; // modifié pendant l'envoi : on le garde dans la file, il repart au tour suivant
+        if(DIRTY[id]&&!(emptyItem(item)&&!hasCustom)) verifyLater(id,DIRTY[id]);
         delete DIRTY[id]; ls.set("nico_dirty",DIRTY);
         if(emptyItem(item)) delete S.items[id]; else S.items[id]=item;
         if(hasCustom) S.custom[id]=data._custom; persistLocal();
@@ -260,6 +261,17 @@ async function flush(){
   }catch(e){ console.warn(e); failed=true; setSync("off","Envoi impossible pour l'instant, nouvel essai automatique"); clearTimeout(retryTimer); retryTimer=setTimeout(flush,30000); }
   finally{ syncing=false; if(!failed&&Object.keys(Q()).length) setTimeout(flush,800); }
 }
+/* deux téléphones qui enregistrent la même pièce à la même seconde : le dernier arrivé peut écraser l'autre.
+   2 s après chaque envoi, on relit la pièce au serveur ; si nos changements n'y sont plus, on les renvoie (3 fois max). */
+const VERIF={};
+function canon(o){ return JSON.stringify(o,(k,v)=>v&&typeof v==="object"&&!Array.isArray(v)?Object.keys(v).sort().reduce((r,x)=>(r[x]=v[x],r),{}):v); }
+function verifyLater(id,snap){ snap=JSON.parse(JSON.stringify(snap));
+  setTimeout(async()=>{ try{
+    const {data:row,error}=await supa.from("collection").select("data").eq("token_id",id).maybeSingle(); if(error) return;
+    const base=(row&&row.data)||{}; if(canon(applyDirty(base,snap))===canon(base)){ delete VERIF[id]; return; }
+    VERIF[id]=(VERIF[id]||0)+1; if(VERIF[id]>3) return;
+    DIRTY[id]={...snap,...(DIRTY[id]||{})}; ls.set("nico_dirty",DIRTY); phLog("changement écrasé par un autre téléphone, renvoyé : "+id); queue(id);
+  }catch(e){} },2000); }
 // le serveur renvoie au maximum 1000 lignes par demande : on lit la collection page par page
 async function fetchAll(){
   const all=[], N=1000;
