@@ -97,6 +97,11 @@ function matches(t,q){ return !q || score(t,q)>=1; }
 const HU=()=>S.filter==="hugo";
 function hugoN(t){ const hv=st(t.id).hv||{}; return units(t).filter(x=>hv[x.k]).length; }
 function hasOwn(t){ return HU()?hugoN(t)>0:eff(t).qty>0; }
+/* années « en vue » : la puce d'année (Disney, Beauval) + l'année tapée dans la recherche */
+function focusYs(){ const cy=S.yr&&isYrCat()?[S.yr]:[]; return [...new Set([...cy,...splitQuery(S.q).ys])]; }
+/* possédée POUR ces années : toutes ses lignes de l'année sont cochées (sinon elle compte comme manquante) */
+function ownIn(t,ys){ if(!ys||!ys.length) return hasOwn(t); const ls=units(t).filter(x=>ys.includes(String(x.y))); if(!ls.length) return hasOwn(t);
+  const hv=st(t.id).hv||{}; return ls.every(x=>HU()?!!hv[x.k]:x.q>0); }
 function stats(list){
   if(HU()){ let total=0,own=0; list.forEach(t=>{ const n=units(t).length; total+=n; own+=hugoN(t); }); return {total,own,missing:total-own,qty:own,dup:0,spent:0,value:0,pend:0}; }
   let total=0,own=0,qty=0,dup=0,spent=0,value=0,pend=0;
@@ -373,8 +378,8 @@ function yrChips(){
   if(!isYrCat()) return "";
   const pool=allTokens().filter(t=>inCat(t,S.cat)), ys=[...new Set(pool.flatMap(yrsOf))].filter(y=>/^\d{4}$/.test(y)).sort((a,b)=>b-a);
   if(ys.length<2) return "";
-  const n=y=>pool.filter(t=>yrsOf(t).includes(y)).length;
-  return `<div class="yrchips" role="tablist" aria-label="Année">`+[["","Toutes",pool.length],...ys.map(y=>[y,y,n(y)])].map(([y,l,c])=>`<button class="yrchip${(S.yr||"")===y?" on":""}" data-yr="${y}" role="tab" aria-selected="${(S.yr||"")===y}"><b>${l}</b><small>${c}</small></button>`).join("")+`</div>`;
+  const n=y=>pool.filter(t=>yrsOf(t).includes(y)&&passSearch(t,[y])).length; // le compte suit le filtre (ex. Manquantes : combien manquent cette année-là)
+  return `<div class="yrchips" role="tablist" aria-label="Année">`+[["","Toutes",pool.filter(passFilter).length],...ys.map(y=>[y,y,n(y)])].map(([y,l,c])=>`<button class="yrchip${(S.yr||"")===y?" on":""}" data-yr="${y}" role="tab" aria-selected="${(S.yr||"")===y}"><b>${l}</b><small>${c}</small></button>`).join("")+`</div>`;
 }
 function mosaicHTML(list,mode){
   if(!list.length) return yrChips()+`<div class="empty">${emptyMsg()}</div>`;
@@ -384,11 +389,11 @@ function mosaicHTML(list,mode){
   const idx=byL?`<nav class="mabc">${keys.map(k=>`<button data-ml="ml-${k==="#"?"0":k}">${esc(k)}</button>`).join("")}</nav>`:"";
   // une ligne par année : étiquette à gauche (année + compte), pièces à droite
   return yrChips()+`<p class="mhint">Touche une pièce pour ouvrir sa fiche, ou ${byL?"une lettre":"une année"} pour la voir dans la liste.</p>`+idx+keys.map(k=>{
-    const ts=groups.get(k), own=ts.filter(hasOwn).length;
+    const fy=focusYs(), ts=groups.get(k), own=ts.filter(t=>ownIn(t,fy)).length;
     return `<section class="mrow"${byL?` id="ml-${k==="#"?"0":k}"`:""}><button class="mlab${own===ts.length?" full":""}" data-j${byL?"l":"y"}="${esc(k)}" aria-label="${esc(k)} : ${own} sur ${ts.length} possédée${own>1?"s":""}"><b>${esc(k==="Sans année"?"?":k)}</b><small>${own}/${ts.length}</small></button><div class="mgrid four">${ts.map(mtileHTML).join("")}</div></section>`; }).join("");
 }
 function mtileHTML(t){
-  const e=eff(t), np=PHOTOS[t.id]||{}, own=hasOwn(t), pend=!own&&!HU()&&units(t).some(x=>x.p);
+  const e=eff(t), np=PHOTOS[t.id]||{}, fy=focusYs(), own=ownIn(t,fy), pend=!own&&!HU()&&units(t).some(x=>x.p&&x.q<=0&&(!fy.length||fy.includes(String(x.y))));
   let img="";
   if(e.f) img=`<img src="${esc(ownSrc(e.f))}" data-ph="${esc(e.f)}" alt="" loading="lazy">`;
   else if(np.f&&!(st(t.id).hide||{}).f) img=`<img src="${esc(String(np.f.src).replace("-original.jpg","-180.jpg"))}" alt="" loading="lazy">`;
@@ -435,8 +440,9 @@ function renderMain(){
   const pool=allTokens().filter(t=>(!S.cat||inCat(t,S.cat))&&(!S.yr||!isYrCat()||yrsOf(t).includes(S.yr)));
   const srt=mmode==="letter"?((a,b)=>a.name.localeCompare(b.name,"fr")):((a,b)=>String(b.years).localeCompare(String(a.years))||a.name.localeCompare(b.name)); // plus récentes d'abord
   let list, APPROX=false;
-  if(!S.q) list=pool.filter(passFilter).sort(srt);
-  else { const sq=splitQuery(S.q), sc=new Map(); pool.forEach(t=>{ if(passSearch(t,sq.ys)) sc.set(t,sq.text?score(t,sq.text):2); });
+  const cy=S.yr&&isYrCat()?[S.yr]:[]; // puce d'année : le filtre (Manquantes, Possédées…) porte sur les lignes de CETTE année
+  if(!S.q) list=pool.filter(t=>passSearch(t,cy)).sort(srt);
+  else { const sq=splitQuery(S.q), sc=new Map(); const fy=[...new Set([...cy,...sq.ys])]; pool.forEach(t=>{ if(passSearch(t,fy)) sc.set(t,sq.text?score(t,sq.text):2); });
     list=[...sc].filter(([,v])=>v>=1).sort((a,b)=>b[1]-a[1]||srt(a[0],b[0])).map(([t])=>t);
     if(!list.length&&words(sq.text).length>1){ APPROX=true; // aucun résultat exact : les plus proches d'abord
       list=[...sc].filter(([,v])=>v>=0.5).sort((a,b)=>b[1]-a[1]||srt(a[0],b[0])).map(([t])=>t).slice(0,120); } }
