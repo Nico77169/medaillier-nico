@@ -268,7 +268,12 @@ function canon(o){ return JSON.stringify(o,(k,v)=>v&&typeof v==="object"&&!Array
 function verifyLater(id,snap){ snap=JSON.parse(JSON.stringify(snap));
   setTimeout(async()=>{ try{
     const {data:row,error}=await supa.from("collection").select("data").eq("token_id",id).maybeSingle(); if(error) return;
-    const base=(row&&row.data)||{}; if(canon(applyDirty(base,snap))===canon(base)){ delete VERIF[id]; return; }
+    // on ne renvoie QUE ce qui est encore vrai sur ce téléphone : si Nico a re-modifié la ligne entre-temps (ex. J'ai → En attente), on ne touche à rien
+    const loc=S.items[id]||{}, keep={};
+    Object.entries(snap).forEach(([k,v])=>{ if(k[0]==="~"){ const f=k.slice(1), m={}; Object.entries(v).forEach(([x,y])=>{ const cur=(loc[f]||{})[x]; if((cur||null)===(y||null)) m[x]=y; }); if(Object.keys(m).length) keep[k]=m; }
+      else if(k[0]==="="){ const f=k.slice(1); if(canon(loc[f]??null)===canon(v??null)) keep[k]=v; } });
+    if(Q()[id]||DIRTY[id]||!Object.keys(keep).length){ delete VERIF[id]; return; } // un envoi plus récent est en route ou fait : c'est lui qui compte
+    snap=keep; const base=(row&&row.data)||{}; if(canon(applyDirty(base,snap))===canon(base)){ delete VERIF[id]; return; }
     VERIF[id]=(VERIF[id]||0)+1; if(VERIF[id]>3) return;
     DIRTY[id]={...snap,...(DIRTY[id]||{})}; ls.set("nico_dirty",DIRTY); phLog("changement écrasé par un autre téléphone, renvoyé : "+id); queue(id);
   }catch(e){} },2000); }
