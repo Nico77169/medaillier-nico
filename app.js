@@ -168,6 +168,97 @@ function fixRenamed(){ for(const t of allTokens()){ if(!t.rk) continue; const u=
     for(const [from,to] of Object.entries(t.rk)) if(from in o){ n=n||{...o}; if(!(to in n)||!n[to]) n[to]=o[from]; delete n[from]; }
     if(n) upd[m]=n; }
   if(Object.keys(upd).length){ patch(t.id,upd); phLog("ligne renommée, coche déplacée : "+t.id); } } }
+/* lit le PDF « catalogue complet » exporté de CJT → lignes [réf, nom, site, dépt, revers] */
+async function parseCJTPdf(data,onProg){
+  const doc=await pdfjsLib.getDocument({data}).promise; const rows=[]; const REF=/^[A-Z]{2}[0-9A-Z]{0,2}-\d{4}$/;
+  for(let n=1;n<=doc.numPages;n++){ if(onProg) onProg(n,doc.numPages);
+    const tc=await (await doc.getPage(n)).getTextContent();
+    const it=tc.items.filter(i=>i.str&&i.str.trim()).map(i=>({x:i.transform[4],y:i.transform[5],w:i.width,s:i.str.trim().normalize("NFC")}));
+    const H={}; it.forEach(i=>{ const t=i.s.normalize("NFD").replace(/[\u0300-\u036f]/g,""); const k={"Ref. Face":"ref","Nom Face":"nom","Site":"site","Dept.":"dep","Revers":"rev","Possede":"pos"}[t]; if(k&&!H[k]) H[k]=i; });
+    if(!H.ref||!H.rev||!H.nom) continue;
+    const c=k=>H[k].x+H[k].w/2, B=[(c("nom")+c("site"))/2,(c("site")+c("dep"))/2,(c("dep")+c("rev"))/2,H.pos?(c("rev")+c("pos"))/2:1e9];
+    const col=x=>x<B[0]?1:x<B[1]?2:x<B[2]?3:x<B[3]?4:5;
+    const anchors=it.filter(i=>i.y<H.ref.y-2&&i.x<H.nom.x&&REF.test(i.s)).sort((a,b)=>b.y-a.y);
+    const R=anchors.map(a=>({y:a.y,c:[[a.s],[],[],[],[]]}));
+    it.forEach(i=>{ if(i.y>=H.ref.y-2) return; if(i.x<H.nom.x&&REF.test(i.s)) return; const k=col(i.x); if(k<1||k>4) return;
+      let best=null,d=1e9; R.forEach(r=>{ const dd=Math.abs(r.y-i.y); if(dd<d){d=dd;best=r;} }); if(best&&d<14) best.c[k].push(i); });
+    R.forEach(r=>rows.push(r.c.map((a,k)=>k?a.sort((p,q)=>q.y-p.y||p.x-q.x).map(i=>i.s).join(" ").replace(/\s+/g," ").trim():a[0])));
+  }
+  return rows;
+}
+
+/* ---------- Mise à jour du catalogue depuis le PDF « catalogue complet » exporté de CJT ----------
+   Le PDF reste sur le téléphone. Les nouveautés trouvées sont gardées dans les préférences de Nico (synchronisées),
+   puis ajoutées au catalogue à chaque ouverture (sur tous ses appareils). Rien n'est jamais retiré. */
+const nrmL=x=>String(x).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-z0-9]/g,"");
+const yrL=l=>{ const m=/^(\d\d)(\s|$)/.exec(l)||/-(\d\d)(\s|$)/.exec(l); if(!m) return null; const n=+m[1]; return n>=90?1900+n:2000+n; };
+function fixYearsT(t){ const ys=(t.v||[]).map(v=>+v[0]).filter(Boolean); t.v.sort((a,b)=>a[0]-b[0]); if(ys.length){ const lo=Math.min(...ys),hi=Math.max(...ys); t.years=lo===hi?String(lo):lo+"-"+hi; } }
+function cjtDiff(rows){
+  const byRef=new Map(CATALOG.filter(t=>t.ref).map(t=>[t.ref.replace(/^JTC /,""),t])); const ids=new Set(CATALOG.map(t=>t.id));
+  const P=new Map(); rows.forEach(r=>{ if(!/^[A-Z]{2}[0-9A-Z]{0,2}-\d{4}$/.test(r[0])) return; if(!P.has(r[0])) P.set(r[0],{ref:r[0],name:r[1],site:r[2],dep:r[3],revs:[]}); const p=P.get(r[0]); if(r[4]&&!p.revs.includes(r[4])) p.revs.push(r[4]); });
+  // année des pièces dont le revers n'en donne pas : celle des pièces voisines (numéros proches)
+  const known=[...P.values()].map(p=>[+p.ref.slice(-4),Math.max(0,...p.revs.map(yrL).filter(Boolean))]).filter(x=>x[1]).sort((a,b)=>a[0]-b[0]);
+  const near=num=>{ let best=null,d=1e9; known.forEach(([n,y])=>{ if(Math.abs(n-num)<d){ d=Math.abs(n-num); best=y; } }); return best||new Date().getFullYear(); };
+  const out={t:[],l:[],r:[]}, catIds=new Set(CATS.map(c=>c.id));
+  for(const p of P.values()){ const t=byRef.get(p.ref);
+    if(t){ if(!t.v) continue; // Beauval (fiches sans lignes) : rien à ajouter
+      const v=t.v, labs=new Set(v.map(x=>nrmL(x[1]))), ys=new Set(v.map(x=>+x[0])), conf=v.find(x=>/confirmer/i.test(x[1])), pdfConf=p.revs.some(r=>/confirmer/i.test(r));
+      const t0=Math.min(...v.map(x=>+x[0]).filter(Boolean))||near(+p.ref.slice(-4));
+      p.revs.forEach(r=>{ if(/confirmer/i.test(r)||labs.has(nrmL(r))) return; const y=yrL(r), n=nrmL(r);
+        if(conf&&!pdfConf&&(y==null||y===+conf[0])){ out.r.push([t.id,conf[0]+"|"+conf[1],(y||conf[0])+"|"+r]); return; }
+        if(t.cat==="disney"||t.cat==="beauval"){ if(y&&ys.has(y)) return; } // Disney : libellés différents, on ne regarde que l'année
+        else { if(y==null&&[...labs].some(l=>l.includes(n)||n.includes(l))) return;
+               if(y&&v.some(x=>+x[0]===y&&(nrmL(x[1]).includes(n.slice(2))||n.includes(nrmL(x[1]).slice(2))))) return; }
+        out.l.push([t.id,y||t0,r]); });
+      continue; }
+    const num=p.ref.slice(5), dn=(/^(\d\d|2A|2B) -/.exec(p.dep)||[])[1], fr=p.ref.startsWith("FR");
+    const disney=p.ref.startsWith("FR77")&&/disneyland/i.test(p.name+" "+p.site), beauval=p.ref.startsWith("FR41")&&/beauval/i.test(p.name+" "+p.site);
+    const cat=disney?"disney":beauval?"beauval":fr&&dn&&catIds.has("d"+dn)?"d"+dn:"etranger";
+    let id=(disney?"d"+num:beauval?"b"+num:"j"+p.ref.replace("-","")); while(ids.has(id)) id+="x"; ids.add(id);
+    const y0=near(+num);
+    const nt={id,cat,ref:"JTC "+p.ref,name:disney?p.name.replace(/^Disneyland Paris - (?!\d{4}$)/,""):p.name,years:"",
+      v:(p.revs.length?p.revs:["À confirmer"]).map(r=>[yrL(r)||y0,/confirmer/i.test(r)?"À confirmer":r])};
+    if(disney) nt.nt=p.name; else { if(p.site&&p.site!=="-") nt.site=p.site; if(dn) nt.dept=dn; }
+    fixYearsT(nt); out.t.push(nt); }
+  return out; }
+function applyCatX(){ const x=(S.prefs||{}).catx; if(!x) return false; let ch=false;
+  const refs=new Set(CATALOG.map(t=>t.ref).filter(Boolean));
+  (x.t||[]).forEach(t=>{ if(refs.has(t.ref)||CATALOG.some(c=>c.id===t.id)) return; CATALOG.push(JSON.parse(JSON.stringify(t))); refs.add(t.ref); ch=true; });
+  (x.l||[]).forEach(([id,y,r])=>{ const t=CATALOG.find(c=>c.id===id); if(!t||!t.v||t.v.some(v=>nrmL(v[1])===nrmL(r))) return; t.v.push([y,r]); fixYearsT(t); ch=true; });
+  (x.r||[]).forEach(([id,from,to])=>{ const t=CATALOG.find(c=>c.id===id); if(!t||!t.v) return; const [fy,...fl]=from.split("|"), [ty,...tl]=to.split("|");
+    const i=t.v.findIndex(v=>String(v[0])===fy&&v[1]===fl.join("|")); if(i<0) return; t.v[i]=[+ty,tl.join("|")]; fixYearsT(t); t.rk={...(t.rk||{}),[from]:to}; ch=true; });
+  if(ch) NEWY=Math.max(NEWY,...CATALOG.filter(t=>t.cat!=="disney"&&t.cat!=="beauval").flatMap(t=>t.v?t.v.map(v=>+v[0]):[0]));
+  return ch; }
+let PDFJS=null;
+function loadPdfJs(){ if(window.pdfjsLib) return Promise.resolve(); if(PDFJS) return PDFJS;
+  PDFJS=new Promise((ok,ko)=>{ const sc=document.createElement("script"); sc.src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+    sc.onload=()=>{ pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"; ok(); }; sc.onerror=()=>{ PDFJS=null; ko(new Error("pdfjs")); }; document.head.appendChild(sc); });
+  return PDFJS; }
+async function importCJT(file){
+  const sh=$("#sheet"); const show=h=>{ sh.innerHTML=`<div class="in"><h2>Mise à jour du catalogue</h2>${h}</div>`; sh.hidden=false; $("#sheetBg").hidden=false; sh.scrollTop=0; const c=$("#cjtClose"); if(c) c.onclick=closeSheet; };
+  show(`<p class="note" id="cjtProg">Ouverture du fichier…</p>`);
+  let rows, date="";
+  try{ await loadPdfJs(); }catch(e){ show(`<p class="note">Impossible de charger le lecteur de PDF. Vérifie ta connexion internet et recommence.</p><div class="row"><button class="btn" id="cjtClose">Fermer</button></div>`); return; }
+  try{ const data=new Uint8Array(await file.arrayBuffer());
+    try{ const d1=await pdfjsLib.getDocument({data:data.slice()}).promise; const tc=await (await d1.getPage(1)).getTextContent(); const m=tc.items.map(i=>i.str).join(" ").match(/\b(\d\d\/\d\d\/\d{4})\b/); if(m) date=m[1]; }catch(e){}
+    rows=await parseCJTPdf(data,(n,N)=>{ const el=$("#cjtProg"); if(el&&(n%5===0||n===N)) el.textContent=`Lecture du PDF : page ${n} sur ${N}…`; }); }
+  catch(e){ rows=null; }
+  if(!rows||rows.length<50){ show(`<p class="note">Ce fichier n'est pas le « catalogue complet » exporté de CJT (je n'y trouve pas le tableau des pièces).</p><div class="row"><button class="btn" id="cjtClose">Fermer</button></div>`); return; }
+  const d=cjtDiff(rows), n=d.t.length+d.l.length+d.r.length; const nbRef=new Set(rows.map(r=>r[0])).size;
+  if(!n){ show(`<p class="note"><b>Rien de nouveau</b> : les ${nbRef} pièces du PDF${date?` du ${esc(date)}`:""} sont déjà toutes dans l'appli.</p><div class="row"><button class="btn" id="cjtClose">Fermer</button></div>`); return; }
+  const catN=id=>{ const c=catOf(id)||{}; return (c.dep&&c.num?c.num+" · ":"")+(c.name||id); };
+  const nm=id=>{ const t=byId(id); return t?t.name:id; };
+  let h=`<p class="note">PDF${date?` du <b>${esc(date)}</b>`:""} : ${nbRef} pièces lues. Voici ce qui manque dans l'appli :</p>`;
+  if(d.t.length){ h+=`<h3 class="htitle">${d.t.length} nouvelle${d.t.length>1?"s":""} pièce${d.t.length>1?"s":""}</h3><ul class="cjtl">`+d.t.map(t=>`<li><b>${esc(t.name)}</b><br><small>${esc(catN(t.cat))} · ${esc(t.v.map(v=>v[1]).join(", "))}</small></li>`).join("")+`</ul>`; }
+  if(d.l.length){ h+=`<h3 class="htitle">${d.l.length} ligne${d.l.length>1?"s":""} en plus sur des pièces déjà là</h3><ul class="cjtl">`+d.l.map(([id,y,r])=>`<li>${esc(nm(id))} <small>— ${esc(r)}</small></li>`).join("")+`</ul>`; }
+  if(d.r.length){ h+=`<h3 class="htitle">${d.r.length} ligne${d.r.length>1?"s":""} « À confirmer » maintenant connue${d.r.length>1?"s":""}</h3><ul class="cjtl">`+d.r.map(([id,f,to])=>`<li>${esc(nm(id))} <small>— devient ${esc(to.split("|").slice(1).join("|"))} (tes coches suivent)</small></li>`).join("")+`</ul>`; }
+  h+=`<div class="row"><button class="btn ghost" id="cjtClose">Annuler</button><button class="btn" id="cjtOk">Ajouter à l'appli</button></div>`;
+  show(h);
+  $("#cjtOk").onclick=()=>{ const x=S.prefs.catx||{t:[],l:[],r:[]};
+    S.prefs.catx={d:date||new Date().toLocaleDateString("fr-FR"),t:(x.t||[]).concat(d.t),l:(x.l||[]).concat(d.l),r:(x.r||[]).concat(d.r)};
+    ls.set("nico_prefs",S.prefs); queue("_prefs"); applyCatX(); fixRenamed(); closeSheet(); rerender();
+    toast(`Catalogue mis à jour : ${d.t.length} pièce${d.t.length>1?"s":""} et ${d.l.length+d.r.length} ligne${d.l.length+d.r.length>1?"s":""}`); };
+}
 function fixYearKeys(){ for(const [id,u] of Object.entries(S.items)){ for(const m of ["vq","hv","pv"]){ const o=u&&u[m]; if(!o) continue;
   const bad=Object.keys(o).filter(k=>/^0\d{3}\|/.test(k)); if(!bad.length) continue;
   const n={...o}; bad.forEach(k=>{ const nk=(+k.split("|")[0])+k.slice(k.indexOf("|")); n[nk]=Math.max(+n[nk]||0,+o[k]||0)||o[k]; delete n[k]; });
@@ -331,7 +422,7 @@ async function pullOnce(){
     Object.keys(items).concat(Object.keys(custom)).forEach(id=>{ const c=Q(); c[id]=1; ls.set("nico_queue",c); });
     queue("_prefs");
   } else { S.items=items; S.custom=custom; persistLocal(); }
-  S.prefs={...(ls.get("nico_prefs")||{}),...(prefs||{}),...S.prefs,seeded:true}; upgrade(); fixYearKeys(); fixRenamed();
+  S.prefs={...(ls.get("nico_prefs")||{}),...(prefs||{}),...S.prefs,seeded:true}; applyCatX(); upgrade(); fixYearKeys(); fixRenamed();
   render();
   if(BOOT&&Object.keys(Q()).length){ bootMsg("Envoi de tes dernières coches…"); await flush(); } else flush();
   bootDone();
@@ -578,6 +669,7 @@ function homeHTML(){
   return `<p class="sect-title">Thèmes</p><div class="cats">${big}</div>
     <button class="nearbtn" id="nearBtn"><span>📍</span><b>Autour de moi</b><small>Pièces vendues près d'ici, de 2 à 80 km</small></button>
     <p class="sect-title">Départements</p>${hiddenNote(groups)}<div class="deps">${deps||'<div class="empty">Aucun département avec ce filtre.</div>'}</div>
+    <button class="addbtn" id="cjtBtn">📥 Mettre à jour le catalogue (PDF de CJT)</button><input type="file" id="cjtFile" accept="application/pdf,.pdf" hidden>
     <button class="addbtn" id="helpBtn">💡 Astuces : déplacer une pièce mal rangée…</button>
     <p class="status">Catalogue mis à jour le ${esc(CATALOG_DATE)} · ${CATALOG.length} médailles${Object.keys(S.custom).length?` + ${Object.keys(S.custom).length} ajoutées par toi`:""} · Liste : catalogue CJT de Nico${CJT_DATE?` (${esc(CJT_DATE)})`:""} · Photos : Numista (licences Creative Commons) · Disney : liste de Nico</p>`;
 }
@@ -780,6 +872,7 @@ document.addEventListener("click",e=>{
   if(b.id==="pieceList"){ const id=PIECE; closePiece(); jumpTo(t=>t.id===id); return; }
   if(b.id==="moreBtn"){ showMore(); return; }
   if(b.id==="helpBtn"){ showHelp(); return; }
+  if(b.id==="cjtBtn"){ $("#cjtFile").value=""; $("#cjtFile").click(); return; }
   if(b.id==="nearBtn"){ S.homeQ=S.q; HOMEY=scrollY; S.near=true; S.q=""; $("#q").value=""; scrollTo(0,0); locate(); return; }
   if(b.id==="nearRetry"){ locate(); return; }
   if(b.id==="nearAll"){ S.nearAll=!S.nearAll; rerender(); return; }
@@ -829,7 +922,8 @@ document.addEventListener("click",e=>{
 });
 document.addEventListener("toggle",e=>{ const d=e.target; if(d.classList&&d.classList.contains("vars")){ if(d.open) OPEN.add(d.dataset.vid); else OPEN.delete(d.dataset.vid);} },true);
 document.addEventListener("change",e=>{
-  const el=e.target; if(!el.dataset.k) return;
+  const el=e.target; if(el.id==="cjtFile"){ const f=el.files&&el.files[0]; if(f) importCJT(f); return; }
+  if(!el.dataset.k) return;
   const v=el.value.trim(); patch(el.dataset.id,{[el.dataset.k]: el.dataset.k==="rar"?(v?+v:""):v.replace(",",".")});
   renderFoot(S.cat?allTokens().filter(t=>inCat(t,S.cat)):allTokens(), S.cat?"Total "+catOf(S.cat).name:"Toute la collection");
   toast("Enregistré");
@@ -1366,6 +1460,7 @@ async function loadCatalogue(){
   CATS=c.cats.filter(x=>x.id!=="favoris"); { const i=CATS.findIndex(x=>x.id==="beauval"); CATS.splice(i<0?CATS.findIndex(x=>x.dep):i+1,0,FAVCAT); } CATALOG=c.tokens; PHOTOS=c.photos||{}; CATALOG_DATE=c.updated||""; LEGACY=c.legacy||{}; CJT_OWN=c.cjtOwn||{}; CJT_DATE=c.cjtDate||""; RESET_OWN=c.resetOwn||""; RESET_BACK=c.resetBack||"";
   NEWY=Math.max(...CATALOG.filter(t=>t.cat!=="disney"&&t.cat!=="beauval").flatMap(t=>t.v?t.v.map(v=>+v[0]):[parseInt(t.years,10)||0]));
   CATALOG.forEach(t=>{ if(t.np&&!PHOTOS[t.id]) PHOTOS[t.id]=t.np; });
+  try{ S.prefs={...(ls.get("nico_prefs")||{}),...(S.prefs||{})}; applyCatX(); }catch(e){}
 }
 async function start(){
   S.nearR=ls.get("nico_nearR")||10; S.filter=ls.get("nico_filter")||null; S.hsub=ls.get("nico_hsub")||"all"; S.items=ls.get("nico_items")||{}; S.custom=ls.get("nico_custom")||{};
