@@ -162,6 +162,12 @@ function queue(id){ EDIT[id]=Date.now(); const q=Q(); q[id]=1; ls.set("nico_queu
    Si le stockage rapide est plein, l'appli ne repart plus d'une vieille copie sans photos. */
 let LSFULL=false, BKT=null;
 /* réparation unique : lignes ajoutées avec une année comme « 0000 » enregistrées sous une clé qui ne correspondait pas à la ligne */
+/* ligne renommée dans le catalogue (ex. « À confirmer » devenu « 26 MDP-3 NG ») : la coche suit la ligne */
+function fixRenamed(){ for(const t of allTokens()){ if(!t.rk) continue; const u=S.items[t.id]; if(!u) continue; const upd={};
+  for(const m of ["vq","hv","pv"]){ const o=u[m]; if(!o) continue; let n=null;
+    for(const [from,to] of Object.entries(t.rk)) if(from in o){ n=n||{...o}; if(!(to in n)||!n[to]) n[to]=o[from]; delete n[from]; }
+    if(n) upd[m]=n; }
+  if(Object.keys(upd).length){ patch(t.id,upd); phLog("ligne renommée, coche déplacée : "+t.id); } } }
 function fixYearKeys(){ for(const [id,u] of Object.entries(S.items)){ for(const m of ["vq","hv","pv"]){ const o=u&&u[m]; if(!o) continue;
   const bad=Object.keys(o).filter(k=>/^0\d{3}\|/.test(k)); if(!bad.length) continue;
   const n={...o}; bad.forEach(k=>{ const nk=(+k.split("|")[0])+k.slice(k.indexOf("|")); n[nk]=Math.max(+n[nk]||0,+o[k]||0)||o[k]; delete n[k]; });
@@ -325,7 +331,7 @@ async function pullOnce(){
     Object.keys(items).concat(Object.keys(custom)).forEach(id=>{ const c=Q(); c[id]=1; ls.set("nico_queue",c); });
     queue("_prefs");
   } else { S.items=items; S.custom=custom; persistLocal(); }
-  S.prefs={...(ls.get("nico_prefs")||{}),...(prefs||{}),...S.prefs,seeded:true}; upgrade(); fixYearKeys();
+  S.prefs={...(ls.get("nico_prefs")||{}),...(prefs||{}),...S.prefs,seeded:true}; upgrade(); fixYearKeys(); fixRenamed();
   render();
   if(BOOT&&Object.keys(Q()).length){ bootMsg("Envoi de tes dernières coches…"); await flush(); } else flush();
   bootDone();
