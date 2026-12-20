@@ -28,7 +28,7 @@ const SITES = {
   "paris saint-germain": [48.84144, 2.25303, "l", "Parc des Princes (boutique PSG)"],
   "sanctuaires de lourdes": [43.09756, -0.05832, "l", "Sanctuaires de Lourdes"],
 };
-const FIXED = { disney: [48.8722, 2.7758, "l", "Disneyland Paris"], beauval: [47.2486, 1.3517, "l", "ZooParc de Beauval"] };
+const FIXED = { disney: [48.8722, 2.7758, "l", "Disneyland Paris"], asterix: [49.1342, 2.5714, "l", "Parc Astérix"], beauval: [47.2486, 1.3517, "l", "ZooParc de Beauval"] };
 
 function yearsOf(t) {
   const s = String(t.years || "") + " " + (t.v || []).map(v => v[0]).join(" ");

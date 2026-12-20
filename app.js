@@ -212,18 +212,18 @@ function cjtDiff(rows){
         out.l.push([t.id,y||t0,r]); });
       continue; }
     const num=p.ref.slice(5), dn=(/^(\d\d|2A|2B) -/.exec(p.dep)||[])[1], fr=p.ref.startsWith("FR");
-    const disney=p.ref.startsWith("FR77")&&/disneyland/i.test(p.name+" "+p.site), beauval=p.ref.startsWith("FR41")&&/beauval/i.test(p.name+" "+p.site);
-    const cat=disney?"disney":beauval?"beauval":fr&&dn&&catIds.has("d"+dn)?"d"+dn:"etranger";
+    const disney=p.ref.startsWith("FR77")&&/disneyland/i.test(p.name+" "+p.site), beauval=p.ref.startsWith("FR41")&&/beauval/i.test(p.name+" "+p.site), asterix=p.ref.startsWith("FR60")&&/parc ast[eé]rix/i.test(p.name);
+    const cat=disney?"disney":beauval?"beauval":asterix&&catIds.has("asterix")?"asterix":fr&&dn&&catIds.has("d"+dn)?"d"+dn:"etranger";
     let id=(disney?"d"+num:beauval?"b"+num:"j"+p.ref.replace("-","")); while(ids.has(id)) id+="x"; ids.add(id);
     const y0=near(+num);
-    const nt={id,cat,ref:"JTC "+p.ref,name:disney?p.name.replace(/^Disneyland Paris - (?!\d{4}$)/,""):p.name,years:"",
+    const nt={id,cat,ref:"JTC "+p.ref,name:disney?p.name.replace(/^Disneyland Paris - (?!\d{4}$)/,""):cat==="asterix"?p.name.replace(/^Parc Ast[eé]rix( Paris)? - /,""):p.name,years:"",
       v:(p.revs.length?p.revs:["À confirmer"]).map(r=>[yrL(r)||y0,/confirmer/i.test(r)?"À confirmer":r])};
-    if(disney) nt.nt=p.name; else { if(p.site&&p.site!=="-") nt.site=p.site; if(dn) nt.dept=dn; }
+    if(disney||cat==="asterix") nt.nt=p.name; if(!disney){ if(p.site&&p.site!=="-") nt.site=p.site; if(dn) nt.dept=dn; }
     fixYearsT(nt); out.t.push(nt); }
   return out; }
 function applyCatX(){ const x=(S.prefs||{}).catx; if(!x) return false; let ch=false;
   const refs=new Set(CATALOG.map(t=>t.ref).filter(Boolean));
-  (x.t||[]).forEach(t=>{ if(refs.has(t.ref)||CATALOG.some(c=>c.id===t.id)) return; CATALOG.push(JSON.parse(JSON.stringify(t))); refs.add(t.ref); ch=true; });
+  (x.t||[]).forEach(t=>{ if(refs.has(t.ref)||CATALOG.some(c=>c.id===t.id)) return; const nt=JSON.parse(JSON.stringify(t)); if(nt.cat==="d60"&&/parc ast[eé]rix/i.test(nt.name)&&CATS.some(c=>c.id==="asterix")){ nt.cat="asterix"; nt.nt=nt.name; nt.name=nt.name.replace(/^Parc Ast[eé]rix( Paris)? - /,""); } CATALOG.push(nt); refs.add(t.ref); ch=true; });
   (x.l||[]).forEach(([id,y,r])=>{ const t=CATALOG.find(c=>c.id===id); if(!t||!t.v||t.v.some(v=>nrmL(v[1])===nrmL(r))) return; t.v.push([y,r]); fixYearsT(t); ch=true; });
   (x.r||[]).forEach(([id,from,to])=>{ const t=CATALOG.find(c=>c.id===id); if(!t||!t.v) return; const [fy,...fl]=from.split("|"), [ty,...tl]=to.split("|");
     const i=t.v.findIndex(v=>String(v[0])===fy&&v[1]===fl.join("|")); if(i<0) return; t.v[i]=[+ty,tl.join("|")]; fixYearsT(t); t.rk={...(t.rk||{}),[from]:to}; ch=true; });
@@ -486,7 +486,7 @@ function mosaicMode(pool){
   return Math.max(...Object.values(cnt))/pool.length>=0.8 ? "letter" : "year";
 }
 /* boutons par année (Disney, Beauval) : toutes les pièces frappées cette année-là, refrappes comprises */
-function isYrCat(){ return S.cat==="disney"||S.cat==="beauval"; }
+function isYrCat(){ return S.cat==="disney"||S.cat==="beauval"||S.cat==="asterix"; }
 function yrsOf(t){ return [...new Set(eff(t).us.map(x=>String(x.y)).filter(Boolean))]; }
 function yrChips(){
   if(!isYrCat()) return "";
@@ -1457,7 +1457,7 @@ function bootDone(msg){ clearTimeout(BOOTT); if(!BOOT) return; BOOT=false; $("#b
 /* ---------- démarrage ---------- */
 async function loadCatalogue(){
   const r=await fetch("catalogue.json",{cache:"no-cache"}); const c=await r.json();
-  CATS=c.cats.filter(x=>x.id!=="favoris"); { const i=CATS.findIndex(x=>x.id==="beauval"); CATS.splice(i<0?CATS.findIndex(x=>x.dep):i+1,0,FAVCAT); } CATALOG=c.tokens; PHOTOS=c.photos||{}; CATALOG_DATE=c.updated||""; LEGACY=c.legacy||{}; CJT_OWN=c.cjtOwn||{}; CJT_DATE=c.cjtDate||""; RESET_OWN=c.resetOwn||""; RESET_BACK=c.resetBack||"";
+  CATS=c.cats.filter(x=>x.id!=="favoris"); { const i=Math.max(CATS.findIndex(x=>x.id==="beauval"),CATS.findIndex(x=>x.id==="asterix")); CATS.splice(i<0?CATS.findIndex(x=>x.dep):i+1,0,FAVCAT); } CATALOG=c.tokens; PHOTOS=c.photos||{}; CATALOG_DATE=c.updated||""; LEGACY=c.legacy||{}; CJT_OWN=c.cjtOwn||{}; CJT_DATE=c.cjtDate||""; RESET_OWN=c.resetOwn||""; RESET_BACK=c.resetBack||"";
   NEWY=Math.max(...CATALOG.filter(t=>t.cat!=="disney"&&t.cat!=="beauval").flatMap(t=>t.v?t.v.map(v=>+v[0]):[parseInt(t.years,10)||0]));
   CATALOG.forEach(t=>{ if(t.np&&!PHOTOS[t.id]) PHOTOS[t.id]=t.np; });
   try{ S.prefs={...(ls.get("nico_prefs")||{}),...(S.prefs||{})}; applyCatX(); }catch(e){}
