@@ -321,6 +321,7 @@ function patch(id,obj){
   if(cur.hide && !Object.keys(cur.hide).length) delete cur.hide;
   if(cur.vx && !Object.keys(cur.vx).length) delete cur.vx;
   if(emptyItem(cur)) delete S.items[id]; else S.items[id]=cur;
+  for(const sd of ["f","b"]){ const old=before&&before[sd]; if(sd in obj&&typeof old==="string"&&old.startsWith("sb:")&&obj[sd]&&old!==obj[sd]){ /* seulement si REMPLACÉE par une autre photo, jamais quand elle est juste retirée */ const P=ls.get("nico_shr_del")||[]; P.push([id,sd,old,obj[sd]||""]); ls.set("nico_shr_del",P); } }
   markDirty(id,before,S.items[id]);
   if(S.custom[id]) saveCustom(id); else saveItem(id);
 }
@@ -368,7 +369,7 @@ async function flush(){
       }
       const cur=Q(); delete cur[id]; ls.set("nico_queue",cur);
     }
-    setSync("ok","Tout est sauvegardé en ligne");
+    setSync("ok","Tout est sauvegardé en ligne"); if(!SHR.on&&(ls.get("nico_shr_del")||[]).length) setTimeout(shrinkPurge,3000);
   }catch(e){ console.warn(e); failed=true; setSync("off","Envoi impossible pour l'instant, nouvel essai automatique"); clearTimeout(retryTimer); retryTimer=setTimeout(flush,30000); }
   finally{ syncing=false; if(!failed&&Object.keys(Q()).length) setTimeout(flush,800); }
 }
@@ -1482,15 +1483,15 @@ async function shrinkOne(id,side,ref){
   const chk=await supa.storage.from("photos").download(path); if(chk.error||!chk.data||chk.data.size!==small.size) throw new Error("vérif"); // la nouvelle est bien lisible
   if(((S.items[id]||{})[side])!==ref){ await supa.storage.from("photos").remove([path]).catch(()=>{}); return; } // Nico a changé la photo entre-temps
   const nref="sb:"+path; await idb.put(nref,small).catch(()=>{}); URLS[nref]=URL.createObjectURL(small);
-  patch(id,{[side]:nref});
-  const P=ls.get("nico_shr_del")||[]; P.push([id,side,ref,nref]); ls.set("nico_shr_del",P); }
+  patch(id,{[side]:nref}); } // patch() note l'ancien fichier : il sera retiré quand le serveur aura confirmé
 async function shrinkPurge(){ // retire les anciens fichiers une fois que le serveur a bien enregistré la nouvelle photo
   let P=ls.get("nico_shr_del")||[]; if(!P.length) return; const keep=[];
   for(const e of P){ const [id,side,old,nref]=e;
     try{ const {data,error}=await supa.from("collection").select("data").eq("token_id",id).maybeSingle(); if(error) throw error;
-      const cur=data&&data.data&&data.data[side];
-      if(cur===nref&&!Object.values(S.items).some(it=>it&&(it.f===old||it.b===old))){ const r=await supa.storage.from("photos").remove([old.slice(3)]); if(r.error) throw r.error; idb.del(old).catch(()=>{}); }
-      else if(cur===old) keep.push(e); // pas encore enregistré : on réessaiera
+      if(!data||!data.data){ keep.push(e); continue; } // fiche pas trouvée : dans le doute on garde
+      const cur=data.data[side];
+      if(typeof cur==="string"&&cur.startsWith("sb:")&&cur!==old&&!Object.values(S.items).some(it=>it&&(it.f===old||it.b===old))){ /* la fiche a bien une autre photo sur le serveur */ const r=await supa.storage.from("photos").remove([old.slice(3)]); if(r.error) throw r.error; idb.del(old).catch(()=>{}); }
+      else if(cur===old||(typeof cur==="string"&&cur.startsWith("idb:"))) keep.push(e); // pas encore enregistré : on réessaiera
     }catch(err){ keep.push(e); } }
   ls.set("nico_shr_del",keep); }
 async function shrinkPhotos(){
@@ -1515,7 +1516,7 @@ function usedRefs(){ const u=new Set();
   Object.keys(MEM).forEach(k=>u.add(k)); return u; }
 async function purgeOrphans(force){
   if(!UID||!navigator.onLine||SHR.on||shrinkList().length||Object.keys(Q()).length) return;
-  if(!force&&Date.now()-(ls.get("nico_purge_t")||0)<864e5) return;
+  if(!force&&Date.now()-(ls.get("nico_purge_done")||0)<30*864e5) return; // grand ménage une fois, puis simple vérification une fois par mois (chaque photo remplacée est déjà retirée aussitôt par shrinkPurge)
   try{
     const names=await listServerPhotos(), have=new Set(names), pre=UID+"/", used=usedRefs(), del=[];
     for(const n of names){ if(used.has("sb:"+pre+n)) continue;
@@ -1525,7 +1526,7 @@ async function purgeOrphans(force){
     for(let i=0;i<del.length;i+=50){ const r=await supa.storage.from("photos").remove(del.slice(i,i+50)); if(r.error) throw r.error; }
     let loc=0; const keys=await idb.keys().catch(()=>[]);
     for(const k of keys){ if(typeof k==="string"&&/^(sb|idb):/.test(k)&&!used.has(k)){ if(k.startsWith("idb:")) continue; /* photo pas encore envoyée : jamais touchée */ await idb.del(k).catch(()=>{}); loc++; } }
-    ls.set("nico_purge_t",Date.now()); if(del.length||loc) phLog(`ménage photos : ${del.length} ancienne(s) version(s) retirée(s) du serveur, ${loc} copie(s) inutile(s) retirée(s) du téléphone`);
+    ls.set("nico_purge_done",Date.now()); if(del.length||loc) phLog(`ménage photos : ${del.length} ancienne(s) version(s) retirée(s) du serveur, ${loc} copie(s) inutile(s) retirée(s) du téléphone`);
   }catch(e){ phLog("ménage photos reporté : "+(e&&e.message||e)); } }
 function bootDone(msg){ clearTimeout(BOOTT); if(!BOOT) return; BOOT=false; $("#boot").hidden=true; if(msg) toast(msg);
   setTimeout(()=>{ cleanupPS(); photoRepair(); },6000); setTimeout(shrinkPhotos,12000); }

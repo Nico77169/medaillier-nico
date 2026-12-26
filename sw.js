@@ -1,6 +1,6 @@
 /* Service worker : appli utilisable hors ligne + mises à jour automatiques */
-const CACHE = "medaillier-v57";
-const SHELL = ["./", "index.html", "app.js?v=57", "config.js?v=57", "catalogue.json", "manifest.webmanifest",
+const CACHE = "medaillier-v58";
+const SHELL = ["./", "index.html", "app.js?v=58", "config.js?v=58", "catalogue.json", "manifest.webmanifest",
   "vendor/supabase.js", "vendor/591.supabase.js", "icons/icon-192.png", "icons/icon-512.png",
   // photos Disney et Beauval : téléchargées dès l'installation pour être visibles hors ligne
   "img/b232877_f.webp",
