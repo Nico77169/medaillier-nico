@@ -114,7 +114,7 @@ const BLANK="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABA
 const URLS={}, LOADING={};
 const idb=(()=>{ let p=null; const open=()=>p||(p=new Promise((res,rej)=>{ const r=indexedDB.open("medaillier",1); r.onupgradeneeded=()=>r.result.createObjectStore("photos"); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }));
   const tx=(mode,fn)=>open().then(db=>new Promise((res,rej)=>{ const t=db.transaction("photos",mode); const st=t.objectStore("photos"); const q=fn(st); t.oncomplete=()=>res(q&&q.result); t.onerror=()=>rej(t.error); }));
-  return { get:k=>tx("readonly",s=>s.get(k)), put:(k,v)=>tx("readwrite",s=>s.put(v,k)), del:k=>tx("readwrite",s=>s.delete(k)) }; })();
+  return { get:k=>tx("readonly",s=>s.get(k)), put:(k,v)=>tx("readwrite",s=>s.put(v,k)), del:k=>tx("readwrite",s=>s.delete(k)), keys:()=>tx("readonly",s=>s.getAllKeys()) }; })();
 function ownSrc(ref){ if(!ref) return ""; if(URLS[ref]) return URLS[ref]; loadPhoto(ref); return BLANK; }
 const PHFAIL={}; // photos qu'on n'a pas encore réussi à charger (raison), pour réessayer et pour le diagnostic
 async function loadPhoto(ref){
@@ -1494,7 +1494,7 @@ async function shrinkPurge(){ // retire les anciens fichiers une fois que le ser
     }catch(err){ keep.push(e); } }
   ls.set("nico_shr_del",keep); }
 async function shrinkPhotos(){
-  if(SHR.on||!UID||!navigator.onLine) return; const L=shrinkList(); await shrinkPurge(); if(!L.length) return;
+  if(SHR.on||!UID||!navigator.onLine) return; const L=shrinkList(); await shrinkPurge(); if(!L.length){ purgeOrphans(); return; }
   SHR.on=true; SHR.done=0; SHR.todo=L.length; let fails=0;
   try{ for(let i=0;i<L.length;i+=3){ if(!navigator.onLine||!UID) break;
       const r=await Promise.allSettled(L.slice(i,i+3).map(x=>shrinkOne(...x))); r.forEach(x=>{ if(x.status==="rejected"){ fails++; } }); SHR.done=Math.min(L.length,i+3);
@@ -1502,7 +1502,31 @@ async function shrinkPhotos(){
       if(fails>30&&fails>SHR.done/2){ phLog("allègement des photos arrêté : trop d'erreurs"); break; } }
     await flush(); await new Promise(r=>setTimeout(r,2500)); await shrinkPurge();
   }finally{ SHR.on=false; setSync(...LASTSYNC); if(L.length) phLog(`allègement des photos : ${SHR.done-fails}/${L.length} faites`); }
-  if(shrinkList().length&&fails<L.length) setTimeout(shrinkPhotos,60000); }
+  if(shrinkList().length&&fails<L.length) setTimeout(shrinkPhotos,60000); else setTimeout(purgeOrphans,5000); }
+/* ---------- ménage : fichiers photo qui ne servent plus ----------
+   Sur le serveur, on retire UNIQUEMENT une ancienne version remplacée : un fichier qu'aucune fiche n'utilise,
+   vieux de plus de 24 h, ET dont la pièce a déjà une photo valide (présente sur le serveur) de ce côté-là.
+   Si la fiche n'a plus de photo de ce côté, le fichier est gardé : ce pourrait être une photo perdue à remettre
+   (outil « Retrouver les photos perdues »). Sur le téléphone, on retire les copies qu'aucune fiche n'utilise. */
+function usedRefs(){ const u=new Set();
+  for(const it of Object.values(S.items)) for(const sd of ["f","b"]) if(it&&typeof it[sd]==="string"&&it[sd]) u.add(it[sd]);
+  for(const d of Object.values(DIRTY)) for(const k of ["=f","=b"]) if(d&&typeof d[k]==="string"&&d[k]) u.add(d[k]);
+  for(const e of (ls.get("nico_shr_del")||[])){ u.add(e[2]); u.add(e[3]); }
+  Object.keys(MEM).forEach(k=>u.add(k)); return u; }
+async function purgeOrphans(force){
+  if(!UID||!navigator.onLine||SHR.on||shrinkList().length||Object.keys(Q()).length) return;
+  if(!force&&Date.now()-(ls.get("nico_purge_t")||0)<864e5) return;
+  try{
+    const names=await listServerPhotos(), have=new Set(names), pre=UID+"/", used=usedRefs(), del=[];
+    for(const n of names){ if(used.has("sb:"+pre+n)) continue;
+      const m=/^(.+)_([fb])_(\d+)\.\w+$/.exec(n); if(!m||Date.now()-+m[3]<864e5) continue;
+      const cur=(S.items[m[1]]||{})[m[2]];
+      if(typeof cur==="string"&&cur.startsWith("sb:"+pre)&&have.has(cur.slice(3+pre.length))&&cur!=="sb:"+pre+n) del.push(pre+n); }
+    for(let i=0;i<del.length;i+=50){ const r=await supa.storage.from("photos").remove(del.slice(i,i+50)); if(r.error) throw r.error; }
+    let loc=0; const keys=await idb.keys().catch(()=>[]);
+    for(const k of keys){ if(typeof k==="string"&&/^(sb|idb):/.test(k)&&!used.has(k)){ if(k.startsWith("idb:")) continue; /* photo pas encore envoyée : jamais touchée */ await idb.del(k).catch(()=>{}); loc++; } }
+    ls.set("nico_purge_t",Date.now()); if(del.length||loc) phLog(`ménage photos : ${del.length} ancienne(s) version(s) retirée(s) du serveur, ${loc} copie(s) inutile(s) retirée(s) du téléphone`);
+  }catch(e){ phLog("ménage photos reporté : "+(e&&e.message||e)); } }
 function bootDone(msg){ clearTimeout(BOOTT); if(!BOOT) return; BOOT=false; $("#boot").hidden=true; if(msg) toast(msg);
   setTimeout(()=>{ cleanupPS(); photoRepair(); },6000); setTimeout(shrinkPhotos,12000); }
 /* ---------- démarrage ---------- */
