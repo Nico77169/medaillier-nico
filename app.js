@@ -144,7 +144,18 @@ try{ navigator.storage&&navigator.storage.persist&&navigator.storage.persist(); 
 // photos pas encore envoyées : gardées aussi en mémoire (si le téléphone perd sa copie locale, on envoie quand même)
 const MEM={}, REMOVED=(()=>{ try{ return JSON.parse(localStorage.getItem("nico_removed"))||{}; }catch(e){ return {}; } })();
 function phLog(msg){ const l=ls.get("nico_phlog")||[]; l.unshift(new Date().toLocaleString("fr-FR")+" · "+msg); ls.set("nico_phlog",l.slice(0,15)); }
+/* photo légère : WebP 520 px max (≈ 40 Ko au lieu de ≈ 470 Ko en PNG), coins transparents gardés */
+async function lightBlob(blob){
+  try{ if(!blob||blob.size<90000&&/webp|jpeg/.test(blob.type)) return blob;
+    const bm=await createImageBitmap(blob); const k=Math.min(1,520/Math.max(bm.width,bm.height));
+    const cv=document.createElement("canvas"); cv.width=Math.round(bm.width*k); cv.height=Math.round(bm.height*k);
+    cv.getContext("2d").drawImage(bm,0,0,cv.width,cv.height); if(bm.close) bm.close();
+    let out=await new Promise(r=>cv.toBlob(r,"image/webp",0.82));
+    if(!out||out.type!=="image/webp"){ const c2=document.createElement("canvas"); c2.width=cv.width; c2.height=cv.height; const g=c2.getContext("2d"); g.fillStyle="#fff"; g.fillRect(0,0,c2.width,c2.height); g.drawImage(cv,0,0); out=await new Promise(r=>c2.toBlob(r,"image/jpeg",0.85)); }
+    return out&&out.size<blob.size?out:blob; }catch(e){ return blob; } }
+const extOf=b=>/webp/.test(b.type)?"webp":/jpe?g/.test(b.type)?"jpg":"png";
 async function storeBlob(blob){
+  blob=await lightBlob(blob);
   const key="idb:"+(crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2));
   MEM[key]=blob; URLS[key]=URL.createObjectURL(blob);
   try{ await idb.put(key,blob); }catch(e){ phLog("copie téléphone impossible : "+(e&&e.message||e)); }
@@ -314,14 +325,16 @@ function patch(id,obj){
 }
 /* photos pas encore arrivées sur le serveur (prises sans réseau, ou envoi en cours) */
 function pendingPhotos(){ let n=0; for(const it of Object.values(S.items)) for(const sd of ["f","b"]) if(typeof it[sd]==="string"&&it[sd].startsWith("idb:")) n++; return n; }
-function setSync(state,txt){ const el=$("#status"); const pp=pendingPhotos(); if(pp&&state!=="ok") txt+=` · ${pp} photo${pp>1?"s":""} en attente d'envoi`; el.innerHTML=`<span class="sync ${state}"><i></i>${esc(txt)}</span>${UID?'<button class="logout" id="logoutBtn">Se déconnecter</button>':""}`; }
+let LASTSYNC=["ok","Tout est sauvegardé en ligne"];
+function setSync(state,txt){ LASTSYNC=[state,txt]; const el=$("#status"); const pp=pendingPhotos(); if(pp&&state!=="ok") txt+=` · ${pp} photo${pp>1?"s":""} en attente d'envoi`; if(SHR.on) txt+=` · allègement des photos ${SHR.done}/${SHR.todo} (laisse l'appli ouverte)`; el.innerHTML=`<span class="sync ${state}"><i></i>${esc(txt)}</span>${UID?'<button class="logout" id="logoutBtn">Se déconnecter</button>':""}`; }
 async function uploadPending(id){
   const it=S.items[id]; if(!it) return;
   for(const side of ["f","b"]){
     const ref=it[side]; if(!ref||!ref.startsWith("idb:")) continue;
     let blob=MEM[ref]||await idb.get(ref).catch(()=>null);
     if(!blob){ phLog("photo introuvable sur le téléphone ("+id+") : gardée en attente"); PHFAIL[ref]="absente du téléphone"; continue; } // on ne l'efface plus jamais
-    const path=`${UID}/${id}_${side}_${Date.now()}.png`;
+    blob=await lightBlob(blob); // filet de sécurité : jamais de photo lourde envoyée
+    const path=`${UID}/${id}_${side}_${Date.now()}.${extOf(blob)}`;
     const {error}=await supa.storage.from("photos").upload(path,blob,{contentType:blob.type||"image/png",upsert:true});
     if(error){ phLog("envoi refusé ("+id+") : "+(error.message||error)); throw error; }
     const nref="sb:"+path; delete MEM[ref]; await idb.put(nref,blob).catch(()=>{}); URLS[nref]=URLS[ref]; it[side]=nref;
@@ -1223,7 +1236,7 @@ function exportCrop(){
   const cv=document.createElement("canvas"); cv.width=cv.height=O; const c=cv.getContext("2d");
   c.beginPath(); c.arc(O/2,O/2,O/2,0,Math.PI*2); c.closePath(); c.clip();
   c.drawImage(CR.img,(q.x-x0)*k,(q.y-y0)*k,q.w*k,q.h*k);
-  return new Promise(res=>cv.toBlob(b=>res(b),"image/png"));
+  return new Promise(res=>cv.toBlob(b=>res(b),"image/webp",0.82));
 }
 function openSheet(){
   const sh=$("#sheet");
@@ -1342,7 +1355,7 @@ async function showCamera(){
     const O=520, cv=document.createElement("canvas"); cv.width=cv.height=O; const c=cv.getContext("2d");
     c.beginPath(); c.arc(O/2,O/2,O/2,0,Math.PI*2); c.clip();
     c.drawImage(v,cx-rv,cy-rv,2*rv,2*rv,0,0,O,O);
-    const blob=await new Promise(res=>cv.toBlob(res,"image/png"));
+    const blob=await new Promise(res=>cv.toBlob(res,"image/webp",0.82));
     stopCam(); gotBlob(blob);
   };
 }
@@ -1408,7 +1421,7 @@ function bootMsg(m){ if(BOOT) $("#bootMsg").textContent=m; }
 function cleanupPS(){ try{ if(!ls.get("nico_ps_clean")){ idb.del("ps:emb").catch(()=>{}); idb.del("ps:emb2").catch(()=>{}); ls.set("nico_ps_clean",1); } }catch(e){} }
 
 /* ---------- Réparation des photos ----------
-   Chaque photo envoyée reste sur le serveur (dossier de Nico, fichier <pièce>_<f|b>_<date>.png).
+   Chaque photo envoyée reste sur le serveur (dossier de Nico, fichier <pièce>_<f|b>_<date>.webp, photo allégée).
    Si une fiche a perdu sa photo, ou pointe vers une photo introuvable, on retrouve la plus récente
    de cette pièce sur le serveur et on propose de la remettre. Une photo qui marche n'est jamais touchée. */
 async function listServerPhotos(){ const out=[];
@@ -1452,8 +1465,44 @@ async function photoRepair(manual){
       if(cb.checked){ patch(c.id,{[c.side]:c.ref}); n++; } else no[c.ref]=1; });
     ls.set("nico_repair_no",no); phLog(`réparation photos : ${n} remise(s)`); closeSheet(); rerender(); toast(n?`${n} photo${n>1?"s":""} remise${n>1?"s":""} en place`:"Rien de changé"); };
 }
+/* ---------- allègement automatique des photos déjà envoyées (anciens PNG lourds) ----------
+   Pour chaque photo PNG du serveur : on fabrique la version légère, on l'envoie, on vérifie qu'elle est bien lisible
+   sur le serveur, la fiche pointe dessus, et SEULEMENT quand le serveur confirme que la fiche pointe sur la nouvelle,
+   l'ancien fichier lourd est retiré. Aucune photo n'est perdue : en cas de doute, on garde l'ancien. */
+const SHR={on:false,done:0,todo:0};
+function shrinkList(){ const out=[]; for(const [id,it] of Object.entries(S.items)) for(const side of ["f","b"]){ const r=it&&it[side]; if(typeof r==="string"&&r.startsWith("sb:"+UID+"/")&&/\.png$/i.test(r)) out.push([id,side,r]); } return out; }
+async function shrinkOne(id,side,ref){
+  let blob=await idb.get(ref).catch(()=>null);
+  if(!blob){ const {data,error}=await supa.storage.from("photos").download(ref.slice(3)); if(error||!data) throw new Error("lecture "+(error&&error.message||"")); blob=data; }
+  const small=await lightBlob(blob); if(small===blob||small.size>blob.size*0.8) throw new Error("pas plus léger");
+  const path=`${UID}/${id}_${side}_${Date.now()}.${extOf(small)}`;
+  const up=await supa.storage.from("photos").upload(path,small,{contentType:small.type,upsert:true}); if(up.error) throw new Error("envoi "+up.error.message);
+  const chk=await supa.storage.from("photos").download(path); if(chk.error||!chk.data||chk.data.size!==small.size) throw new Error("vérif"); // la nouvelle est bien lisible
+  if(((S.items[id]||{})[side])!==ref){ await supa.storage.from("photos").remove([path]).catch(()=>{}); return; } // Nico a changé la photo entre-temps
+  const nref="sb:"+path; await idb.put(nref,small).catch(()=>{}); URLS[nref]=URL.createObjectURL(small);
+  patch(id,{[side]:nref});
+  const P=ls.get("nico_shr_del")||[]; P.push([id,side,ref,nref]); ls.set("nico_shr_del",P); }
+async function shrinkPurge(){ // retire les anciens fichiers une fois que le serveur a bien enregistré la nouvelle photo
+  let P=ls.get("nico_shr_del")||[]; if(!P.length) return; const keep=[];
+  for(const e of P){ const [id,side,old,nref]=e;
+    try{ const {data,error}=await supa.from("collection").select("data").eq("token_id",id).maybeSingle(); if(error) throw error;
+      const cur=data&&data.data&&data.data[side];
+      if(cur===nref&&!Object.values(S.items).some(it=>it&&(it.f===old||it.b===old))){ const r=await supa.storage.from("photos").remove([old.slice(3)]); if(r.error) throw r.error; idb.del(old).catch(()=>{}); }
+      else if(cur===old) keep.push(e); // pas encore enregistré : on réessaiera
+    }catch(err){ keep.push(e); } }
+  ls.set("nico_shr_del",keep); }
+async function shrinkPhotos(){
+  if(SHR.on||!UID||!navigator.onLine) return; const L=shrinkList(); await shrinkPurge(); if(!L.length) return;
+  SHR.on=true; SHR.done=0; SHR.todo=L.length; let fails=0;
+  try{ for(let i=0;i<L.length;i+=3){ if(!navigator.onLine||!UID) break;
+      const r=await Promise.allSettled(L.slice(i,i+3).map(x=>shrinkOne(...x))); r.forEach(x=>{ if(x.status==="rejected"){ fails++; } }); SHR.done=Math.min(L.length,i+3);
+      if(i%30===0){ setSync(...LASTSYNC); if(Object.keys(Q()).length) await flush(); await shrinkPurge(); }
+      if(fails>30&&fails>SHR.done/2){ phLog("allègement des photos arrêté : trop d'erreurs"); break; } }
+    await flush(); await new Promise(r=>setTimeout(r,2500)); await shrinkPurge();
+  }finally{ SHR.on=false; setSync(...LASTSYNC); if(L.length) phLog(`allègement des photos : ${SHR.done-fails}/${L.length} faites`); }
+  if(shrinkList().length&&fails<L.length) setTimeout(shrinkPhotos,60000); }
 function bootDone(msg){ clearTimeout(BOOTT); if(!BOOT) return; BOOT=false; $("#boot").hidden=true; if(msg) toast(msg);
-  setTimeout(()=>{ cleanupPS(); photoRepair(); },6000); }
+  setTimeout(()=>{ cleanupPS(); photoRepair(); },6000); setTimeout(shrinkPhotos,12000); }
 /* ---------- démarrage ---------- */
 async function loadCatalogue(){
   const r=await fetch("catalogue.json",{cache:"no-cache"}); const c=await r.json();
