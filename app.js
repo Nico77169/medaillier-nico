@@ -146,8 +146,9 @@ const MEM={}, REMOVED=(()=>{ try{ return JSON.parse(localStorage.getItem("nico_r
 function phLog(msg){ const l=ls.get("nico_phlog")||[]; l.unshift(new Date().toLocaleString("fr-FR")+" · "+msg); ls.set("nico_phlog",l.slice(0,15)); }
 /* photo légère : WebP 520 px max (≈ 40 Ko au lieu de ≈ 470 Ko en PNG), coins transparents gardés */
 async function lightBlob(blob){
-  try{ if(!blob||blob.size<90000&&/webp|jpeg/.test(blob.type)) return blob;
+  try{ if(!blob) return blob;
     const bm=await createImageBitmap(blob); const k=Math.min(1,520/Math.max(bm.width,bm.height));
+    if(k===1&&blob.type==="image/webp"&&blob.size<150000){ if(bm.close) bm.close(); return blob; } // déjà au bon format : on ne la recompresse pas une 2e fois
     const cv=document.createElement("canvas"); cv.width=Math.round(bm.width*k); cv.height=Math.round(bm.height*k);
     cv.getContext("2d").drawImage(bm,0,0,cv.width,cv.height); if(bm.close) bm.close();
     let out=await new Promise(r=>cv.toBlob(r,"image/webp",0.82));
@@ -1360,6 +1361,7 @@ async function showCamera(){
   };
 }
 async function gotBlob(blob){
+  blob=await lightBlob(blob); // on ne garde que la version légère : c'est elle qu'on voit tout de suite et elle seule qui est enregistrée
   NP.blob=blob; if(NP.cropUrl) URL.revokeObjectURL(NP.cropUrl); NP.cropUrl=URL.createObjectURL(blob);
   if(NP.target){ const {id,side}=NP.target, y=NP.y; const ref=await storeBlob(blob); patch(id,{[side]:ref}); closeSheet(); render();
     const back=()=>scrollTo(0,y||0); back(); requestAnimationFrame(back); setTimeout(back,150); toast("Photo enregistrée"); return; }
